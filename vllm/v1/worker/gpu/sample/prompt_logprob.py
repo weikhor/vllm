@@ -177,8 +177,11 @@ class PromptLogprobsWorker:
             )
         )
 
-        pos_after_step = computed_prefill + input_batch.num_scheduled_tokens
-        is_prompt_chunked = pos_after_step < prompt_lens
+        # Exclude placeholder draft rows padded after a 1-token prompt chunk.
+        num_prompt_rows = np.minimum(
+            input_batch.num_scheduled_tokens, prompt_lens - computed_prefill
+        )
+        is_prompt_chunked = computed_prefill + num_prompt_rows < prompt_lens
 
         query_start_loc_np = input_batch.query_start_loc_np
         prompt_logprobs_dict: dict[str, LogprobsTensors] = {}
@@ -189,7 +192,7 @@ class PromptLogprobsWorker:
             req_is_prompt_chunked = is_prompt_chunked[i]
             req_num_prompt_logprobs = int(num_prompt_logprobs[i])
             start_idx = query_start_loc_np[i]
-            end_idx = query_start_loc_np[i + 1]
+            end_idx = start_idx + num_prompt_rows[i]
             assert start_idx < end_idx, (
                 f"start_idx ({start_idx}) >= end_idx ({end_idx})"
             )

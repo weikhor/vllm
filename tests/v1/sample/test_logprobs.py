@@ -1585,6 +1585,42 @@ def test_prompt_logprob_token_ids_preserve_scores_with_prefix_cache(monkeypatch)
         assert second.prompt_logprobs == first.prompt_logprobs
 
 
+def test_prompt_logprobs_one_token_prompt_with_spec_decode():
+    """A 1-token prompt admitted while another request decodes is padded with
+    placeholder drafts; those rows must not become prompt logprobs."""
+    with VllmRunner(
+        "Qwen/Qwen3-0.6B",
+        max_model_len=512,
+        gpu_memory_utilization=0.25,
+        speculative_config={
+            "method": "ngram",
+            "num_speculative_tokens": 3,
+            "prompt_lookup_max": 3,
+            "prompt_lookup_min": 2,
+        },
+    ) as vllm_model:
+        engine = vllm_model.llm.llm_engine
+        engine.add_request(
+            "decoding",
+            "Count from one to one hundred:",
+            SamplingParams(temperature=0, max_tokens=32, ignore_eos=True),
+        )
+        for _ in range(3):
+            engine.step()
+        engine.add_request(
+            "one_token",
+            "Hi",
+            SamplingParams(temperature=0, max_tokens=4, prompt_logprobs=1),
+        )
+        outputs = {}
+        while engine.has_unfinished_requests():
+            outputs.update((o.request_id, o) for o in engine.step() if o.finished)
+
+    output = outputs["one_token"]
+    assert len(output.prompt_token_ids) == 1
+    assert output.prompt_logprobs == [None]
+
+
 @large_gpu_mark(min_gb=24)
 def test_token_logprobs_large_batch_int64_row_offset():
     """Regression: logprob kernel row offset (row * vocab_size) must use int64.
