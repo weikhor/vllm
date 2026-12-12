@@ -729,6 +729,40 @@ def test_standalone_draft_kv_dtype_override(
     assert target.attention_config.backend == AttentionBackendEnum.FLASHINFER
 
 
+def test_standalone_decode_inputs_zero_padded_rows():
+    """CUDA-graph padded decode rows must not embed stale -1 drafts."""
+    num_reqs, num_reqs_padded, max_num_reqs = 2, 4, 8
+    speculator = object.__new__(ar_module.StandaloneARSpeculator)
+    model_config = SimpleNamespace(max_model_len=64)
+    speculator.vllm_config = SimpleNamespace(model_config=model_config)
+    speculator.arange_gpu = torch.arange(max_num_reqs + 1, dtype=torch.int32)
+    speculator.expanded_positions = torch.arange(16)
+    speculator.last_token_indices = torch.tensor([3, 7], dtype=torch.int64)
+    # Rows past num_reqs still hold -1 from an earlier zero-draft step.
+    speculator.draft_tokens = torch.full((max_num_reqs, 2), -1, dtype=torch.int64)
+    speculator.draft_tokens[:num_reqs, 0] = torch.tensor([11, 12])
+    speculator.input_buffers = SimpleNamespace(
+        input_ids=torch.full((max_num_reqs,), -1, dtype=torch.int32),
+        positions=torch.zeros(max_num_reqs, dtype=torch.int64),
+        seq_lens=torch.zeros(max_num_reqs, dtype=torch.int32),
+        query_start_loc=torch.zeros(max_num_reqs + 1, dtype=torch.int32),
+    )
+    input_batch = SimpleNamespace(seq_lens=torch.tensor([4, 8], dtype=torch.int32))
+
+    speculator._prepare_decode_inputs(
+        input_batch,
+        num_rejected=torch.zeros(num_reqs, dtype=torch.int64),
+        num_reqs=num_reqs,
+        skip_attn=False,
+        batch_desc=BatchExecutionDescriptor(
+            CUDAGraphMode.FULL, num_tokens=num_reqs_padded, num_reqs=num_reqs_padded
+        ),
+    )
+
+    input_ids = speculator.input_buffers.input_ids
+    assert input_ids[:num_reqs_padded].tolist() == [11, 12, 0, 0]
+
+
 class _EmbeddingModel(torch.nn.Module):
     def __init__(self, vocab_size: int, hidden_size: int):
         super().__init__()
